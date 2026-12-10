@@ -12,7 +12,7 @@ require (
 	github.com/rhysd/actionlint v1.7.8
 	go.uber.org/goleak v1.3.0
 	go.uber.org/zap v1.28.0
-	go.viam.com/rdk v1.18.1-0.20261204164914-94205a14eaea
+	go.viam.com/rdk v1.19.0
 	go.viam.com/test v1.2.4
 	go.viam.com/utils v0.17.1
 	gotest.tools/gotestsum v1.12.2
