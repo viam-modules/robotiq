@@ -10,7 +10,6 @@ require (
 	github.com/golang/geo v0.0.0-20230421003525-6adc56603217
 	github.com/pkg/errors v0.9.1
 	github.com/rhysd/actionlint v1.7.8
-	go.uber.org/goleak v1.3.0
 	go.uber.org/zap v1.28.0
 	go.viam.com/rdk v1.19.0
 	go.viam.com/test v1.2.4
@@ -214,6 +213,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
+	go.uber.org/goleak v1.3.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.viam.com/api v0.1.615 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect

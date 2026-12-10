@@ -13,13 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/golang/geo/r3"
 	"github.com/pkg/errors"
 	"go.viam.com/rdk/components/gripper"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/spatialmath"
@@ -68,13 +68,9 @@ type robotiqGripper struct {
 	closeLimit string
 	calibrated bool
 	logger     logging.Logger
+	opMgr      *operation.SingleOperationManager
 	geometries []spatialmath.Geometry
 	model      referenceframe.Model
-
-	moveSeq   atomic.Uint64
-	movesBusy atomic.Int64
-	moveMu    sync.Mutex
-	curMove   *gripperMove
 
 	deprecationOnce sync.Once
 }
@@ -161,6 +157,7 @@ func newGripper(ctx context.Context, conf resource.Config, host string, logger l
 		openLimit:       "0",
 		closeLimit:      "255",
 		logger:          logger,
+		opMgr:           operation.NewSingleOperationManager(),
 		geometries:      []spatialmath.Geometry{},
 	}
 
@@ -291,6 +288,10 @@ func (g *robotiqGripper) setTarget(pos string) error {
 
 // SetPos returns true iff reached desired position.
 func (g *robotiqGripper) SetPos(ctx context.Context, pos string) (bool, error) {
+	// A move superseded before it sends its target must not send it.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	err := g.setTarget(pos)
 	if err != nil {
 		return false, err
@@ -324,85 +325,27 @@ func (g *robotiqGripper) SetPos(ctx context.Context, pos string) (bool, error) {
 	}
 }
 
-type gripperMove struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-// beginMove makes the calling motion the current move, cancelling and waiting out the previous one.
-// A call that has already been superseded by a newer call or Stop returns context.Canceled without
-// moving, so an older call can never cancel a newer one.
-func (g *robotiqGripper) beginMove(ctx context.Context) (context.Context, func(), error) {
-	g.movesBusy.Add(1)
-	seq := g.moveSeq.Add(1)
-	g.moveMu.Lock()
-	if g.moveSeq.Load() != seq {
-		g.moveMu.Unlock()
-		g.movesBusy.Add(-1)
-		return nil, nil, context.Canceled
-	}
-	prev := g.curMove
-	ctx, cancel := context.WithCancel(ctx)
-	op := &gripperMove{cancel: cancel, done: make(chan struct{})}
-	g.curMove = op
-	g.moveMu.Unlock()
-
-	finish := func() {
-		cancel()
-		g.moveMu.Lock()
-		if g.curMove == op {
-			g.curMove = nil
-		}
-		g.moveMu.Unlock()
-		close(op.done)
-		g.movesBusy.Add(-1)
-	}
-	if prev != nil {
-		prev.cancel()
-		select {
-		case <-prev.done:
-		case <-ctx.Done():
-			// prev may not have written its target yet, so hold the slot until it exits.
-			go func() {
-				<-prev.done
-				finish()
-			}()
-			return nil, nil, ctx.Err()
-		}
-	}
-	return ctx, finish, nil
-}
-
 // Open TODO.
 func (g *robotiqGripper) Open(ctx context.Context, extra map[string]interface{}) error {
-	ctx, done, err := g.beginMove(ctx)
-	if err != nil {
-		return err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
-	_, err = g.SetPos(ctx, g.openLimit)
+	_, err := g.SetPos(ctx, g.openLimit)
 	return err
 }
 
 // Close TODO.
 func (g *robotiqGripper) Close(ctx context.Context) error {
-	ctx, done, err := g.beginMove(ctx)
-	if err != nil {
-		return err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
-	_, err = g.SetPos(ctx, g.closeLimit)
+	_, err := g.SetPos(ctx, g.closeLimit)
 	return err
 }
 
 // Grab returns true iff grabbed something.
 func (g *robotiqGripper) Grab(ctx context.Context, extra map[string]interface{}) (bool, error) {
-	ctx, done, err := g.beginMove(ctx)
-	if err != nil {
-		return false, err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
 	res, err := g.SetPos(ctx, g.closeLimit)
@@ -453,17 +396,7 @@ func (g *robotiqGripper) Calibrate(ctx context.Context) error {
 
 // Stop cancels any in-flight move, which returns a context error, and halts the jaw.
 func (g *robotiqGripper) Stop(ctx context.Context, extra map[string]interface{}) error {
-	g.moveSeq.Add(1)
-	g.moveMu.Lock()
-	op := g.curMove
-	g.moveMu.Unlock()
-	if op != nil {
-		op.cancel()
-		select {
-		case <-op.done:
-		case <-ctx.Done():
-		}
-	}
+	g.opMgr.CancelRunning(ctx)
 	return g.Set("GTO", "0")
 }
 
@@ -515,16 +448,16 @@ func (g *robotiqGripper) SetPercentOpen(ctx context.Context, percentOpen float64
 
 // moveTo cancels any in-flight move and sends pos, then waits for the jaw to arrive or stall if wait is set.
 func (g *robotiqGripper) moveTo(ctx context.Context, pos int, wait bool) error {
-	ctx, done, err := g.beginMove(ctx)
-	if err != nil {
-		return err
-	}
+	ctx, done := g.opMgr.New(ctx)
 	defer done()
 
 	if !wait {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return g.setTarget(strconv.Itoa(pos))
 	}
-	_, err = g.SetPos(ctx, strconv.Itoa(pos))
+	_, err := g.SetPos(ctx, strconv.Itoa(pos))
 	return err
 }
 
@@ -549,7 +482,7 @@ func (g *robotiqGripper) Properties(ctx context.Context, extra map[string]interf
 
 // IsMoving returns true while a move is in flight or the jaw is still travelling to its target.
 func (g *robotiqGripper) IsMoving(ctx context.Context) (bool, error) {
-	if g.movesBusy.Load() > 0 {
+	if g.opMgr.OpRunning() {
 		return true, nil
 	}
 	gto, err := g.Get("GTO")
