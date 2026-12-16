@@ -17,6 +17,7 @@ import (
 	"github.com/golang/geo/r3"
 	"github.com/pkg/errors"
 	"go.viam.com/rdk/components/gripper"
+	rdkgrpc "go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/logging"
 	"go.viam.com/rdk/operation"
 	"go.viam.com/rdk/referenceframe"
@@ -406,6 +407,21 @@ func (g *robotiqGripper) IsHoldingSomething(ctx context.Context, extra map[strin
 		return gripper.HoldingStatus{}, err
 	}
 	return gripper.HoldingStatus{IsHoldingSomething: val == "OBJ 2"}, nil
+}
+
+// SetPercentOpen is unimplemented; the gRPC server falls back to Open/Grab.
+func (g *robotiqGripper) SetPercentOpen(ctx context.Context, percentOpen float64, extra map[string]interface{}) error {
+	return rdkgrpc.UnimplementedError
+}
+
+// PercentOpen is unimplemented for robotiqGripper.
+func (g *robotiqGripper) PercentOpen(ctx context.Context, extra map[string]interface{}) (float64, error) {
+	return 0, rdkgrpc.UnimplementedError
+}
+
+// Properties reports that percent-open control is not supported.
+func (g *robotiqGripper) Properties(ctx context.Context, extra map[string]interface{}) (gripper.Properties, error) {
+	return gripper.Properties{PercentOpenSupported: false}, nil
 }
 
 // Geometries returns the geometries associated with robotiqGripper.
